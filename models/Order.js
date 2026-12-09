@@ -37,7 +37,7 @@ const OrderSchema = new mongoose.Schema(
     payment: {
       method: {
         type: String,
-        enum: ['upi', 'card', 'cod'],
+        enum: ['airpay', 'upi', 'card', 'cod'],
         required: true,
       },
       status: {
@@ -46,6 +46,9 @@ const OrderSchema = new mongoose.Schema(
         default: 'pending',
       },
       transactionId: { type: String, default: '' },
+      gateway: { type: String, default: '' },
+      gatewayMessage: { type: String, default: '' },
+      gatewayStatus: { type: String, default: '' },
       paidAt: { type: Date, default: null },
     },
     status: {

@@ -11,8 +11,8 @@ import {
   CreditCard,
   MapPin,
   Package,
+  ShieldCheck,
   ShoppingBag,
-  Smartphone,
   Truck,
   Wallet,
 } from 'lucide-react'
@@ -53,17 +53,49 @@ export default function CheckoutPage() {
   const { items, itemCount, subtotal, clearCart, closeCart } = useCart()
   const [step, setStep] = useState<Step>('details')
   const [details, setDetails] = useState<DetailsForm>(INITIAL_DETAILS)
-  const [paymentMethod, setPaymentMethod] = useState<'upi' | 'card' | 'cod'>('upi')
-  const [cardNumber, setCardNumber] = useState('')
-  const [cardExpiry, setCardExpiry] = useState('')
-  const [cardCvv, setCardCvv] = useState('')
-  const [upiId, setUpiId] = useState('')
+  const [paymentMethod, setPaymentMethod] = useState<'airpay' | 'cod'>('airpay')
   const [submitting, setSubmitting] = useState(false)
   const [placedOrder, setPlacedOrder] = useState<any>(null)
+  const [loadingReturn, setLoadingReturn] = useState(false)
 
   useEffect(() => {
     closeCart()
   }, [closeCart])
+
+  // Handle redirect back from Airpay (/checkout?airpay_status=success|failed&order=...)
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const params = new URLSearchParams(window.location.search)
+    const airpayStatus = params.get('airpay_status')
+    const orderNumber = params.get('order')
+    const message = params.get('message')
+
+    if (!airpayStatus) return
+
+    if (airpayStatus === 'success' && orderNumber) {
+      setLoadingReturn(true)
+      fetch(`/api/orders?orderNumber=${encodeURIComponent(orderNumber)}`)
+        .then((res) => res.json())
+        .then((result) => {
+          if (result.success && result.data) {
+            setPlacedOrder(result.data)
+            clearCart()
+            setStep('done')
+            toast.success('Payment successful! Your order is confirmed.')
+          } else {
+            toast.error('Order confirmed, but unable to load summary.')
+          }
+        })
+        .catch(() => {
+          toast.error('Unable to verify order details.')
+        })
+        .finally(() => {
+          setLoadingReturn(false)
+        })
+    } else if (airpayStatus === 'failed') {
+      toast.error(message || 'Airpay payment failed or was cancelled. Please try again.')
+    }
+  }, [clearCart])
 
   const shippingFee = useMemo(() => (subtotal >= 999 ? 0 : subtotal > 0 ? 49 : 0), [subtotal])
   const total = subtotal + shippingFee
@@ -108,50 +140,68 @@ export default function CheckoutPage() {
       return
     }
 
-    if (paymentMethod === 'upi' && !upiId.trim()) {
-      toast.error('Please enter your UPI ID.')
-      return
-    }
-    if (paymentMethod === 'card') {
-      if (cardNumber.replace(/\s/g, '').length < 12) {
-        toast.error('Please enter a valid card number.')
-        return
-      }
-      if (!cardExpiry.trim() || cardCvv.trim().length < 3) {
-        toast.error('Please enter card expiry and CVV.')
-        return
-      }
-    }
-
     setSubmitting(true)
     try {
+      const orderPayload = {
+        customer: {
+          name: details.name,
+          email: details.email,
+          phone: details.phone,
+        },
+        shipping: {
+          address: details.address,
+          city: details.city,
+          state: details.state,
+          pincode: details.pincode,
+          landmark: details.landmark,
+          notes: details.notes,
+        },
+        items: items.map((item) => ({
+          productId: item.id,
+          title: item.title,
+          price: item.price,
+          quantity: item.quantity,
+          image: item.image,
+          category: item.category,
+        })),
+        paymentMethod,
+      }
+
+      if (paymentMethod === 'airpay') {
+        const response = await fetch('/api/airpay/initiate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(orderPayload),
+        })
+
+        const result = await response.json()
+        if (!response.ok || !result.success) {
+          throw new Error(result.error || 'Unable to initiate Airpay payment.')
+        }
+
+        const { paymentUrl, fields } = result.data
+        const form = document.createElement('form')
+        form.method = 'POST'
+        form.action = paymentUrl
+        form.style.display = 'none'
+
+        Object.entries(fields || {}).forEach(([key, value]) => {
+          const input = document.createElement('input')
+          input.type = 'hidden'
+          input.name = key
+          input.value = String(value ?? '')
+          form.appendChild(input)
+        })
+
+        document.body.appendChild(form)
+        form.submit()
+        return
+      }
+
       const response = await fetch('/api/orders', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          customer: {
-            name: details.name,
-            email: details.email,
-            phone: details.phone,
-          },
-          shipping: {
-            address: details.address,
-            city: details.city,
-            state: details.state,
-            pincode: details.pincode,
-            landmark: details.landmark,
-            notes: details.notes,
-          },
-          items: items.map((item) => ({
-            productId: item.id,
-            title: item.title,
-            price: item.price,
-            quantity: item.quantity,
-            image: item.image,
-            category: item.category,
-          })),
-          paymentMethod,
-        }),
+        body: JSON.stringify(orderPayload),
       })
 
       const result = await response.json()
@@ -165,9 +215,23 @@ export default function CheckoutPage() {
       toast.success('Order placed successfully!')
     } catch (error: any) {
       toast.error(error.message || 'Failed to place order.')
-    } finally {
       setSubmitting(false)
+    } finally {
+      if (paymentMethod !== 'airpay') {
+        setSubmitting(false)
+      }
     }
+  }
+
+  if (loadingReturn) {
+    return (
+      <div className="min-h-screen bg-[#FDFBF7] pt-28 pb-16">
+        <div className="wrap max-w-xl mx-auto text-center px-4">
+          <h1 className="font-playfair text-3xl text-maroon mb-3">Confirming your payment...</h1>
+          <p className="text-ink-soft">Please wait while we verify your Airpay transaction.</p>
+        </div>
+      </div>
+    )
   }
 
   if (!items.length && step !== 'done') {
@@ -464,15 +528,9 @@ export default function CheckoutPage() {
                   <div className="grid gap-3">
                     {[
                       {
-                        id: 'upi' as const,
-                        title: 'UPI',
-                        desc: 'Pay instantly with GPay / PhonePe / Paytm',
-                        icon: Smartphone,
-                      },
-                      {
-                        id: 'card' as const,
-                        title: 'Card',
-                        desc: 'Credit or debit card',
+                        id: 'airpay' as const,
+                        title: 'Pay Online via Airpay',
+                        desc: 'UPI (GPay, PhonePe, Paytm), Credit/Debit Cards, Net Banking & Wallets',
                         icon: CreditCard,
                       },
                       {
@@ -492,7 +550,7 @@ export default function CheckoutPage() {
                             : 'border-[#EADBCE] hover:border-maroon/40'
                         }`}
                       >
-                        <method.icon className="h-5 w-5 text-maroon mt-0.5" />
+                        <method.icon className="h-5 w-5 text-maroon mt-0.5 shrink-0" />
                         <div>
                           <p className="font-semibold text-espresso">{method.title}</p>
                           <p className="text-xs text-ink-soft mt-0.5">{method.desc}</p>
@@ -501,55 +559,13 @@ export default function CheckoutPage() {
                     ))}
                   </div>
 
-                  {paymentMethod === 'upi' && (
-                    <div>
-                      <label className="text-xs font-bold uppercase tracking-wider text-mocha mb-1.5 block">
-                        UPI ID
-                      </label>
-                      <Input
-                        value={upiId}
-                        onChange={(e) => setUpiId(e.target.value)}
-                        placeholder="name@upi"
-                        className="h-11"
-                      />
-                    </div>
-                  )}
-
-                  {paymentMethod === 'card' && (
-                    <div className="grid sm:grid-cols-2 gap-4">
-                      <div className="sm:col-span-2">
-                        <label className="text-xs font-bold uppercase tracking-wider text-mocha mb-1.5 block">
-                          Card number
-                        </label>
-                        <Input
-                          value={cardNumber}
-                          onChange={(e) => setCardNumber(e.target.value)}
-                          placeholder="XXXX XXXX XXXX XXXX"
-                          className="h-11"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-xs font-bold uppercase tracking-wider text-mocha mb-1.5 block">
-                          Expiry
-                        </label>
-                        <Input
-                          value={cardExpiry}
-                          onChange={(e) => setCardExpiry(e.target.value)}
-                          placeholder="MM/YY"
-                          className="h-11"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-xs font-bold uppercase tracking-wider text-mocha mb-1.5 block">
-                          CVV
-                        </label>
-                        <Input
-                          value={cardCvv}
-                          onChange={(e) => setCardCvv(e.target.value)}
-                          placeholder="***"
-                          className="h-11"
-                        />
-                      </div>
+                  {paymentMethod === 'airpay' && (
+                    <div className="rounded-xl border border-[#EADBCE] bg-[#FDFBF7] p-4 flex items-start gap-3 text-xs text-ink-soft">
+                      <ShieldCheck className="h-5 w-5 text-maroon shrink-0 mt-0.5" />
+                      <p>
+                        You will be redirected to Airpay&apos;s secure payment page to complete your
+                        transaction via UPI, Card, Net Banking, or Wallet.
+                      </p>
                     </div>
                   )}
 
@@ -569,10 +585,12 @@ export default function CheckoutPage() {
                       className="flex-1 h-12 rounded-full bg-maroon hover:bg-maroon-deep text-cream text-xs uppercase tracking-[0.16em] font-bold"
                     >
                       {submitting
-                        ? 'Placing order...'
+                        ? paymentMethod === 'airpay'
+                          ? 'Redirecting to Airpay...'
+                          : 'Placing order...'
                         : paymentMethod === 'cod'
                           ? `Place order · ₹${total.toLocaleString('en-IN')}`
-                          : `Pay ₹${total.toLocaleString('en-IN')} & place order`}
+                          : `Pay ₹${total.toLocaleString('en-IN')} with Airpay`}
                     </Button>
                   </div>
                 </div>

@@ -18,6 +18,14 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: true, data: [] });
     }
     try {
+      const { orderNumber } = req.query;
+      if (orderNumber) {
+        const order = await Order.findOne({ orderNumber: String(orderNumber).trim() }).lean();
+        if (!order) {
+          return res.status(404).json({ success: false, error: 'Order not found' });
+        }
+        return res.status(200).json({ success: true, data: order });
+      }
       const orders = await Order.find({}).sort({ createdAt: -1 }).lean();
       return res.status(200).json({ success: true, data: orders });
     } catch (error) {
